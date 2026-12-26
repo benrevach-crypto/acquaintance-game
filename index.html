@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>מה שלא רואים עליי</title>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<style>
+  :root { --bg:#f6f4ef; --card:#fff; --ink:#222; --muted:#777; --accent:#3c6e71; --soft:#e4ecec; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif; background:var(--bg); color:var(--ink); font-size:18px; }
+  #app { max-width:480px; margin:0 auto; padding:16px; padding-top:calc(16px + env(safe-area-inset-top, 0px)); padding-bottom:calc(16px + env(safe-area-inset-bottom, 0px)); }
+  .card { background:var(--card); border-radius:16px; padding:18px; margin-bottom:14px; box-shadow:0 1px 3px rgba(0,0,0,.06); }
+  h1 { font-size:26px; margin:6px 0 12px; }
+  h2 { font-size:22px; margin:6px 0 10px; }
+  .muted { color:var(--muted); font-size:15px; }
+  .big { font-size:24px; line-height:1.5; margin:12px 0; }
+  .question { font-size:22px; line-height:1.6; min-height:80px; }
+  button { width:100%; padding:16px; margin:6px 0; font-size:18px; border:none; border-radius:12px; background:var(--accent); color:#fff; cursor:pointer; }
+  button.secondary { background:var(--soft); color:var(--ink); }
+  button.danger { background:#a64b4b; }
+  button:disabled { opacity:.4; cursor:default; }
+  input { width:100%; padding:14px; font-size:18px; border:1px solid #ccc; border-radius:12px; margin:6px 0; }
+  ul { padding-right:20px; } li { margin:6px 0; }
+  .tag { display:inline-block; background:var(--soft); border-radius:20px; padding:4px 12px; margin:3px; font-size:15px; }
+  .tag.active { background:var(--accent); color:#fff; }
+  hr { border:none; border-top:1px solid #eee; margin:16px 0; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+/* ================= הגדרות ================= */
+
+// 1. צרו פרויקט ב-Firebase, הפעילו Realtime Database, והדביקו כאן את ההגדרות מ-Project settings.
+const FIREBASE_CONFIG = {
+  "apiKey": "AIzaSyAl2obesLM26xRrqjZP5_lx8ZRsyHglfJ4",
+  "appId": "1:194745067858:web:d52c0199abfccaa4ff728b",
+  "authDomain": "bislam-acquaintance-game.firebaseapp.com",
+  "projectId": "bislam-acquaintance-game",
+  "databaseURL": "https://bislam-acquaintance-game-default-rtdb.europe-west1.firebasedatabase.app"
+};
+
+// כל הטקסטים והשאלות נמצאים כאן, כדי שאפשר יהיה לערוך בקלות.
+const CONTENT = {
+  title: "מה שלא רואים עליי",
+  rules: [
+    "אין חובה לענות על כל שאלה. אפשר להחליף או לדלג.",
+    "אין תשובות נכונות או לא נכונות.",
+    "מקשיבים מתוך סקרנות ולא מתוך כוונה לנתח או לפרש.",
+    "לא נותנים עצות אלא אם התבקשנו.",
+    "שומרים על מרחב בטוח ומכבדים את גבולות השיתוף של כל אחד."
+  ],
+  categories: [
+    {
+      key: "out", title: "אני מחוץ לחדר הייעוץ",
+      questions: [
+        "באיזו סיטואציה אני אדם אחר לגמרי?",
+        "מה מוציא ממני צד ילדותי?",
+        "מה הייתי עושה אילולא הייתי יועץ?",
+        "איזה חלק בי פחות מקבל מקום בעבודה?",
+        "על מה אני אף פעם לא מוכן לוותר?",
+        "מה אנשים שמכירים אותי בעבודה לא יודעים עליי?",
+        "מה גורם לי לאבד תחושת זמן?",
+        "איזו חוויה בחיים השפיעה עליי יותר ממה שחשבתי?"
+      ]
+    },
+    {
+      key: "consultant", title: "היועץ שאני",
+      questions: [
+        "איזה נועץ מוציא ממני את המיטב?",
+        "איזו מחמאה מקצועית הכי משמעותית עבורי?",
+        "מה אני עושה טוב באופן אינטואיטיבי?",
+        "מה עדיין מערער את הביטחון המקצועי שלי?",
+        "איזו תפיסה מקצועית שלי השתנתה עם השנים?",
+        "מתי אני מרגיש שאני במיטבי כיועץ?",
+        "איזה סוג של אתגר מקצועי מושך אותי במיוחד?",
+        "מה למדתי על עצמי דרך העבודה הייעוצית?"
+      ]
+    },
+    {
+      key: "behind", title: "מאחורי הקלעים",
+      questions: [
+        "איזה פער יש בין איך שתופסים אותי לבין איך שאני חווה את עצמי?",
+        "מה קשה לי לבקש מאחרים?",
+        "איזו תכונה שלי היא גם כוח וגם מכשול?",
+        "מה מעסיק אותי בתקופה האחרונה?",
+        "מתי אני מרגיש שאני ממש במקום הנכון?",
+        "מה אני נוטה להסתיר מאנשים גם כשהם קרובים אליי?",
+        "איזה צד באישיות שלי הייתי רוצה לפתח?",
+        "מה מפתיע אנשים כשהם מכירים אותי לעומק?"
+      ]
+    },
+    {
+      key: "team", title: "אני בתוך הצוות",
+      questions: [
+        "מה הייתי רוצה שתדעו עליי כקולגה?",
+        "מה אני מקבל מהצוות בלי שאנשים בהכרח יודעים?",
+        "מה הייתי רוצה להביא יותר לצוות?",
+        "איך הכי נכון לעזור לי כשאני מתקשה?",
+        "מה הייתי רוצה ללמוד ממישהו שיושב כאן?",
+        "מתי אני מרגיש הכי משמעותי בתוך צוות?",
+        "איזה תפקיד אני נוטה לקחת באופן טבעי בקבוצה?",
+        "מה הייתי רוצה שיקרה יותר במפגשים שלנו?"
+      ]
+    }
+  ]
+};
+
+/* ================= מצב ותקשורת ================= */
+
+firebase.initializeApp(FIREBASE_CONFIG);
+const db = firebase.database();
+
+const auth = firebase.auth();
+const storageKey = k => `bislam-acquaintance:${k}`;
+let ME = null;
+let myName = sessionStorage.getItem(storageKey("name")) || "";
+let code = sessionStorage.getItem(storageKey("room")) || null;
+let room = null;
+let roomRef = null;
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const catOf = k => CONTENT.categories.find(c => c.key === k);
+const nameOf = id => room?.players?.[id]?.name || "?";
+const rnd = arr => arr[Math.floor(Math.random() * arr.length)];
+const roomPattern = /^[A-HJ-NP-Z2-9]{8}$/;
+function updateError() { alert("הפעולה לא נשמרה. בדקו את החיבור ונסו שוב."); }
+function upd(obj) {
+  if (!roomRef || !room) return;
+  roomRef.child("state").update({ ...obj, revision: room.revision + 1 }).catch(updateError);
+}
+
+function leaveRoom() {
+  if (roomRef) roomRef.off();
+  roomRef = null;
+  room = null;
+  code = null;
+  sessionStorage.removeItem(storageKey("room"));
+  render();
+}
+
+function connect(c) {
+  if (roomRef) roomRef.off();
+  code = c;
+  sessionStorage.setItem(storageKey("room"), c);
+  roomRef = db.ref("rooms/" + c);
+  roomRef.on("value", snap => {
+    const payload = snap.val();
+    if (!payload) return leaveRoom();
+    room = { ...payload.state, host: payload.host, players: payload.players };
+    render();
+  }, leaveRoom);
+}
+
+/* ================= חדר ופעולות ================= */
+
+async function createRoom() {
+  const name = document.getElementById("name").value.trim();
+  if (!name) return alert("הכניסו שם");
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const c = Array.from(crypto.getRandomValues(new Uint8Array(8)), n => alphabet[n & 31]).join("");
+  try {
+    await db.ref("rooms/" + c).set({
+      host: ME, state: { phase: "lobby", round: 1, revision: 0 }, players: { [ME]: { name } }
+    });
+    myName = name; sessionStorage.setItem(storageKey("name"), name);
+    connect(c);
+  } catch { updateError(); }
+}
+
+async function joinRoom() {
+  const name = document.getElementById("name").value.trim();
+  const c = document.getElementById("code").value.trim().toUpperCase();
+  if (!name || !c) return alert("צריך שם וקוד חדר");
+  if (!roomPattern.test(c)) return alert("בדקו שקוד החדר נכון");
+  const ref = db.ref("rooms/" + c);
+  try {
+    await ref.child("players/" + ME).set({ name });
+  } catch {
+    // An existing member may already be in the room from the same browser session.
+    // The read is only permitted if that membership is still valid.
+    try { if (!(await ref.get()).exists()) throw new Error(); }
+    catch { return alert("לא ניתן להצטרף. בדקו את הקוד וודאו שהחדר פתוח."); }
+  }
+  myName = name; sessionStorage.setItem(storageKey("name"), name);
+  connect(c);
+}
+
+// ----- מנחה -----
+
+function startGame() {
+  const ids = Object.keys(room.players);
+  if (ids.length < 2) return alert("צריך לפחות שני שחקנים");
+  const u = {
+    phase: "pick", active: rnd(ids), round: 1,
+    passedCat: null, ownCat: null, cat: null, qIdx: null, nextCat: null, swapsLeft: 0
+  };
+  u.played = null;
+  upd(u);
+}
+
+function skipTurn() { handoff(null); }
+
+function endGame() {
+  if (confirm("לסיים את המשחק?")) upd({ phase: "ended" });
+}
+
+// ----- שחקן פעיל -----
+
+// שחקן שבתורו בוחר קטגוריה מתוך ארבע
+function pickOwn(key) {
+  if (room.passedCat) return upd({ ownCat: key, phase: "choose" });
+  startQuestion(key);
+}
+
+// שחקן שבתורו בוחר בין הקטגוריה שהועברה אליו לבין זו שבחר
+function chooseCat(key) { startQuestion(key); }
+
+function startQuestion(cat) {
+  const total = catOf(cat).questions.length;
+  let used = room.usedQ?.[cat] || [];
+  let avail = [...Array(total).keys()].filter(i => !used.includes(i));
+  if (!avail.length) { used = []; avail = [...Array(total).keys()]; }
+  const idx = rnd(avail);
+  upd({
+    cat, qIdx: idx, swapsLeft: 1, phase: "question",
+    [`usedQ/${cat}`]: [...used, idx]
+  });
+}
+
+function swapQuestion() {
+  if (!(room.swapsLeft > 0)) return;
+  const cat = room.cat, total = catOf(cat).questions.length;
+  const used = room.usedQ?.[cat] || [];
+  let avail = [...Array(total).keys()].filter(i => !used.includes(i) && i !== room.qIdx);
+  if (!avail.length) avail = [...Array(total).keys()].filter(i => i !== room.qIdx);
+  const idx = rnd(avail);
+  upd({ qIdx: idx, swapsLeft: 0, [`usedQ/${cat}`]: [...new Set([...used, idx])] });
+}
+
+// לחיצה ראשונה על "סיימתי": פותח זמן שאלות המשך אצל השאר
+function finishAnswer() { upd({ phase: "followup" }); }
+
+function chooseNext(key) { upd({ nextCat: key }); }
+
+// לחיצה שנייה על "סיימתי": מעביר לתור הבא
+function passTurn() { handoff(room.nextCat || null); }
+
+function handoff(passed) {
+  const active = room.active;
+  const players = room.players;
+  const ids = Object.keys(players);
+  const u = {};
+  const played = { ...room.played, [active]: true };
+
+  let round = room.round || 1;
+  let pool = ids.filter(id => id !== active && !played[id]);
+  if (!pool.length) {
+    round++;
+    ids.forEach(id => { if (id !== active) delete played[id]; });
+    pool = ids.filter(id => id !== active);
+  }
+  if (!pool.length) return;
+
+  Object.assign(u, {
+    active: rnd(pool), round, played, phase: "pick",
+    passedCat: passed, ownCat: null, cat: null, qIdx: null, nextCat: null, swapsLeft: 0
+  });
+  upd(u);
+}
+
+/* ================= תצוגה ================= */
+
+function render() {
+  const app = document.getElementById("app");
+  app.innerHTML = room ? roomHTML() : homeHTML();
+}
+
+function homeHTML() {
+  return `
+    <div class="card">
+      <h1>${esc(CONTENT.title)}</h1>
+      <input id="name" maxlength="60" autocomplete="off" placeholder="השם שלך" value="${esc(myName)}">
+      <button onclick="createRoom()">פתח חדר חדש (מנחה)</button>
+      <hr>
+      <input id="code" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="קוד חדר">
+      <button class="secondary" onclick="joinRoom()">הצטרף לחדר</button>
+    </div>`;
+}
+
+function roomHTML() {
+  const ids = Object.keys(room.players || {});
+  const active = room.active;
+  const amActive = active === ME;
+  const amHost = room.host === ME;
+
+  const playersHTML = ids.map(id => {
+    const isActive = id === active && room.phase !== "lobby";
+    return `<span class="tag ${isActive ? "active" : ""}">${esc(nameOf(id))}${id === room.host ? " (מנחה)" : ""}</span>`;
+  }).join("");
+
+  let body = "";
+  switch (room.phase) {
+    case "lobby":
+      body = lobbyHTML(amHost, ids.length); break;
+    case "pick":
+      body = amActive ? pickHTML()
+        : `<p class="big">ממתינים ל-${esc(nameOf(active))}...</p>`; break;
+    case "choose":
+      body = amActive ? chooseHTML()
+        : `<p class="big">${esc(nameOf(active))} בוחר/ת שאלה...</p>`; break;
+    case "question":
+      body = amActive ? questionHTML()
+        : `<p class="big">${esc(nameOf(active))} משתף/ת</p>`; break;
+    case "followup":
+      body = amActive ? followupHTML()
+        : `<p class="big">זמן שאלות המשך</p>`; break;
+    case "ended":
+      body = `<p class="big">המשחק הסתיים. תודה לכולם.</p>`; break;
+  }
+
+  const hostBar = amHost && ["pick", "choose", "question", "followup"].includes(room.phase)
+    ? `<div class="card">
+         <button class="secondary" onclick="skipTurn()">דלג על התור</button>
+         <button class="danger" onclick="endGame()">סיום משחק</button>
+       </div>` : "";
+
+  return `
+    <div class="card">
+      <div class="muted">חדר ${esc(code)} · סבב ${room.round || 1}</div>
+      <div style="margin-top:8px">${playersHTML}</div>
+    </div>
+    <div class="card">${body}</div>
+    ${hostBar}`;
+}
+
+function lobbyHTML(amHost, n) {
+  const rules = CONTENT.rules.map(r => `<li>${esc(r)}</li>`).join("");
+  return `
+    <h2>כללי המשחק</h2>
+    <ul>${rules}</ul>
+    ${amHost
+      ? `<button onclick="startGame()" ${n < 2 ? "disabled" : ""}>התחל משחק</button>`
+      : `<p class="muted">ממתינים שהמנחה יתחיל...</p>`}`;
+}
+
+function categoryButtons(fn, selectedKey) {
+  return CONTENT.categories.map(c =>
+    `<button class="${c.key === selectedKey ? "" : "secondary"}" onclick="${fn}('${c.key}')">${esc(c.title)}</button>`
+  ).join("");
+}
+
+function pickHTML() {
+  return `<h2>התור שלך</h2><p>בחר/י קטגוריה</p>${categoryButtons("pickOwn")}`;
+}
+
+function chooseHTML() {
+  const passed = catOf(room.passedCat);
+  const own = catOf(room.ownCat);
+  return `
+    <h2>איזו קטגוריה לשאלה?</h2>
+    <button onclick="chooseCat('${passed.key}')">${esc(passed.title)} (הועברה אליך)</button>
+    <button class="secondary" onclick="chooseCat('${own.key}')">${esc(own.title)} (שבחרת)</button>`;
+}
+
+function questionHTML() {
+  const c = catOf(room.cat);
+  const q = c.questions[room.qIdx];
+  return `
+    <div class="muted">${esc(c.title)}</div>
+    <p class="question">${esc(q)}</p>
+    ${room.swapsLeft > 0 ? `<button class="secondary" onclick="swapQuestion()">החלף שאלה (פעם אחת)</button>` : ""}
+    <button onclick="finishAnswer()">סיימתי</button>`;
+}
+
+function followupHTML() {
+  return `
+    <h2>זמן שאלות המשך</h2>
+    <p class="muted">בחר/י קטגוריה לשחקן הבא, ואז לחץ/י סיימתי כשהשאלות נגמרו.</p>
+    ${categoryButtons("chooseNext", room.nextCat)}
+    <button onclick="passTurn()" ${room.nextCat ? "" : "disabled"}>סיימתי</button>`;
+}
+
+/* ================= הפעלה ================= */
+
+document.getElementById("app").textContent = "מתחברים למשחק...";
+(async () => {
+  try {
+    await auth.setPersistence(firebase.auth.Auth.Persistence.SESSION);
+    const existing = await new Promise((resolve, reject) => {
+      const unsubscribe = auth.onAuthStateChanged(u => { unsubscribe(); resolve(u); }, reject);
+    });
+    ME = (existing || (await auth.signInAnonymously()).user).uid;
+    if (code && roomPattern.test(code)) connect(code); else render();
+  } catch {
+    document.getElementById("app").textContent = "לא הצלחנו להתחבר למשחק. בדקו את החיבור ורעננו את הדף.";
+  }
+})();
+</script>
+</body>
+</html>
