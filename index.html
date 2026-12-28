@@ -117,11 +117,23 @@ const db = firebase.database();
 
 const auth = firebase.auth();
 const storageKey = k => `bislam-acquaintance:${k}`;
+// הזהות נשמרת ב-localStorage כדי שאפשר יהיה לחזור לחדר גם אחרי יציאה בטעות או סגירת הדפדפן.
+const store = window.localStorage;
+function readStore(k) {
+  try { return store.getItem(storageKey(k)) ?? sessionStorage.getItem(storageKey(k)); } catch { return null; }
+}
+function writeStore(k, v) {
+  try { store.setItem(storageKey(k), v); } catch {}
+}
+function clearStore(k) {
+  try { store.removeItem(storageKey(k)); sessionStorage.removeItem(storageKey(k)); } catch {}
+}
 let ME = null;
-let myName = sessionStorage.getItem(storageKey("name")) || "";
-let code = sessionStorage.getItem(storageKey("room")) || null;
+let myName = readStore("name") || "";
+let code = readStore("room") || null;
 let room = null;
 let roomRef = null;
+let connecting = false;
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -140,21 +152,25 @@ function leaveRoom() {
   roomRef = null;
   room = null;
   code = null;
-  sessionStorage.removeItem(storageKey("room"));
+  connecting = false;
+  clearStore("room");
   render();
 }
 
 function connect(c) {
   if (roomRef) roomRef.off();
   code = c;
-  sessionStorage.setItem(storageKey("room"), c);
+  connecting = true;
+  writeStore("room", c);
   roomRef = db.ref("rooms/" + c);
   roomRef.on("value", snap => {
     const payload = snap.val();
     if (!payload) return leaveRoom();
     room = { ...payload.state, host: payload.host, players: payload.players };
+    connecting = false;
     render();
   }, leaveRoom);
+  render();
 }
 
 /* ================= חדר ופעולות ================= */
@@ -168,9 +184,41 @@ async function createRoom() {
     await db.ref("rooms/" + c).set({
       host: ME, state: { phase: "lobby", round: 1, revision: 0 }, players: { [ME]: { name } }
     });
-    myName = name; sessionStorage.setItem(storageKey("name"), name);
+    myName = name; writeStore("name", name);
     connect(c);
   } catch { updateError(); }
+}
+
+// כניסה לחדר קיים. אם הזהות שלי כבר רשומה בחדר - פשוט חוזרים למושב שלי.
+async function enterRoom(c, name) {
+  const ref = db.ref("rooms/" + c);
+  try {
+    await ref.child("players/" + ME).set({ name });
+    myName = name; writeStore("name", name);
+    connect(c);
+    return "ok";
+  } catch { /* אולי אני כבר רשום בחדר - נבדוק בקריאה */ }
+  try {
+    const snap = await ref.get();
+    if (!snap.exists()) return "missing";
+    const players = snap.child("players").val() || {};
+    if (!players[ME]) return "denied";
+    myName = name; writeStore("name", name);
+    connect(c);
+    return "ok";
+  } catch { return "denied"; }
+}
+
+// חזרה לחדר ששמור אצלי (אחרי יציאה בטעות או סגירת דפדפן): מצטרפים רק אם המושב שלי עוד קיים שם.
+async function restoreRoom(c) {
+  try {
+    const snap = await db.ref("rooms/" + c).get();
+    if (!snap.exists()) return "missing";
+    const players = snap.child("players").val() || {};
+    if (!players[ME]) return "notmember";
+    connect(c);
+    return "ok";
+  } catch { return "notmember"; }
 }
 
 async function joinRoom() {
@@ -178,17 +226,9 @@ async function joinRoom() {
   const c = document.getElementById("code").value.trim().toUpperCase();
   if (!name || !c) return alert("צריך שם וקוד חדר");
   if (!roomPattern.test(c)) return alert("בדקו שקוד החדר נכון");
-  const ref = db.ref("rooms/" + c);
-  try {
-    await ref.child("players/" + ME).set({ name });
-  } catch {
-    // An existing member may already be in the room from the same browser session.
-    // The read is only permitted if that membership is still valid.
-    try { if (!(await ref.get()).exists()) throw new Error(); }
-    catch { return alert("לא ניתן להצטרף. בדקו את הקוד וודאו שהחדר פתוח."); }
-  }
-  myName = name; sessionStorage.setItem(storageKey("name"), name);
-  connect(c);
+  const res = await enterRoom(c, name);
+  if (res === "missing") return alert("לא נמצא חדר עם הקוד הזה. בדקו את הקוד.");
+  if (res === "denied") return alert("לא ניתן להצטרף. בדקו את הקוד וודאו שהחדר פתוח.");
 }
 
 // ----- מנחה -----
@@ -196,12 +236,10 @@ async function joinRoom() {
 function startGame() {
   const ids = Object.keys(room.players);
   if (ids.length < 2) return alert("צריך לפחות שני שחקנים");
-  const u = {
+  upd({
     phase: "pick", active: rnd(ids), round: 1,
-    passedCat: null, ownCat: null, cat: null, qIdx: null, nextCat: null, swapsLeft: 0
-  };
-  u.played = null;
-  upd(u);
+    passedCat: null, ownCat: null, cat: null, qIdx: null, nextCat: null, swapsLeft: 0, played: null
+  });
 }
 
 function skipTurn() { handoff(null); }
@@ -212,26 +250,39 @@ function endGame() {
 
 // ----- שחקן פעיל -----
 
-// שחקן שבתורו בוחר קטגוריה מתוך ארבע
-function pickOwn(key) {
-  if (room.passedCat) return upd({ ownCat: key, phase: "choose" });
-  startQuestion(key);
-}
-
-// שחקן שבתורו בוחר בין הקטגוריה שהועברה אליו לבין זו שבחר
-function chooseCat(key) { startQuestion(key); }
-
-function startQuestion(cat) {
+// שולף שאלה שלא נשאלה עדיין מתוך הקטגוריה
+function drawQuestion(cat) {
   const total = catOf(cat).questions.length;
   let used = room.usedQ?.[cat] || [];
   let avail = [...Array(total).keys()].filter(i => !used.includes(i));
   if (!avail.length) { used = []; avail = [...Array(total).keys()]; }
   const idx = rnd(avail);
-  upd({
-    cat, qIdx: idx, swapsLeft: 1, phase: "question",
-    [`usedQ/${cat}`]: [...used, idx]
-  });
+  return { idx, used: [...used, idx] };
 }
+
+// בחירת קטגוריה. שחקן שקיבל קטגוריה מהשחקן הקודם בוחר כאן את הקטגוריה לשאלה השנייה שלו,
+// והשאלה הראשונה שלו תהיה מהקטגוריה שנבחרה עבורו.
+function pickOwn(key) {
+  if (room.passedCat) {
+    const { idx, used } = drawQuestion(room.passedCat);
+    upd({
+      ownCat: key, cat: room.passedCat, qIdx: idx, swapsLeft: 1, phase: "choose",
+      [`usedQ/${room.passedCat}`]: used
+    });
+    return;
+  }
+  const { idx, used } = drawQuestion(key);
+  upd({ cat: key, qIdx: idx, swapsLeft: 1, phase: "question", [`usedQ/${key}`]: used });
+}
+
+// סיום השאלה הראשונה (הקטגוריה שנבחרה עבור השחקן): עוברים לשאלה השנייה שלו
+function finishFirst() {
+  const { idx, used } = drawQuestion(room.ownCat);
+  upd({ cat: room.ownCat, qIdx: idx, swapsLeft: 1, phase: "question", [`usedQ/${room.ownCat}`]: used });
+}
+
+// סיום השאלה האחרונה של התור: עוברים לשאלות המשך
+function finishAnswer() { upd({ phase: "followup" }); }
 
 function swapQuestion() {
   if (!(room.swapsLeft > 0)) return;
@@ -243,19 +294,13 @@ function swapQuestion() {
   upd({ qIdx: idx, swapsLeft: 0, [`usedQ/${cat}`]: [...new Set([...used, idx])] });
 }
 
-// לחיצה ראשונה על "סיימתי": פותח זמן שאלות המשך אצל השאר
-function finishAnswer() { upd({ phase: "followup" }); }
-
 function chooseNext(key) { upd({ nextCat: key }); }
 
-// לחיצה שנייה על "סיימתי": מעביר לתור הבא
 function passTurn() { handoff(room.nextCat || null); }
 
 function handoff(passed) {
   const active = room.active;
-  const players = room.players;
-  const ids = Object.keys(players);
-  const u = {};
+  const ids = Object.keys(room.players);
   const played = { ...room.played, [active]: true };
 
   let round = room.round || 1;
@@ -267,10 +312,10 @@ function handoff(passed) {
   }
   if (!pool.length) return;
 
-  Object.assign(u, {
+  const u = {
     active: rnd(pool), round, played, phase: "pick",
-    passedCat: passed, ownCat: null, cat: null, qIdx: null, nextCat: null, swapsLeft: 0
-  });
+    passedCat: passed || null, ownCat: null, cat: null, qIdx: null, nextCat: null, swapsLeft: 0
+  };
   upd(u);
 }
 
@@ -278,6 +323,13 @@ function handoff(passed) {
 
 function render() {
   const app = document.getElementById("app");
+  if (!room && connecting) {
+    app.innerHTML = `<div class="card">
+      <p class="big">מתחברים לחדר ${esc(code)}...</p>
+      <p class="muted">אם החדר לא נפתח, רעננו את הדף.</p>
+    </div>`;
+    return;
+  }
   app.innerHTML = room ? roomHTML() : homeHTML();
 }
 
@@ -288,7 +340,7 @@ function homeHTML() {
       <input id="name" maxlength="60" autocomplete="off" placeholder="השם שלך" value="${esc(myName)}">
       <button onclick="createRoom()">פתח חדר חדש (מנחה)</button>
       <hr>
-      <input id="code" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="קוד חדר">
+      <input id="code" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="קוד חדר" value="${esc(code || "")}">
       <button class="secondary" onclick="joinRoom()">הצטרף לחדר</button>
     </div>`;
 }
@@ -311,11 +363,11 @@ function roomHTML() {
     case "pick":
       body = amActive ? pickHTML()
         : `<p class="big">ממתינים ל-${esc(nameOf(active))}...</p>`; break;
-    case "choose":
-      body = amActive ? chooseHTML()
-        : `<p class="big">${esc(nameOf(active))} בוחר/ת שאלה...</p>`; break;
     case "question":
       body = amActive ? questionHTML()
+        : `<p class="big">${esc(nameOf(active))} משתף/ת</p>`; break;
+    case "choose":
+      body = amActive ? firstQuestionHTML()
         : `<p class="big">${esc(nameOf(active))} משתף/ת</p>`; break;
     case "followup":
       body = amActive ? followupHTML()
@@ -356,23 +408,34 @@ function categoryButtons(fn, selectedKey) {
 }
 
 function pickHTML() {
+  if (room.passedCat) {
+    return `
+      <h2>התור שלך · 2 שאלות</h2>
+      <p class="muted">השאלה הראשונה שלך היא מהקטגוריה שנבחרה עבורך: <b>${esc(catOf(room.passedCat).title)}</b>.
+      בחר/י כאן את הקטגוריה לשאלה השנייה שלך.</p>
+      ${categoryButtons("pickOwn")}`;
+  }
   return `<h2>התור שלך</h2><p>בחר/י קטגוריה</p>${categoryButtons("pickOwn")}`;
 }
 
-function chooseHTML() {
-  const passed = catOf(room.passedCat);
-  const own = catOf(room.ownCat);
+// שאלה 1 מתוך 2: מהקטגוריה שהשחקן הקודם בחר עבור השחקן הפעיל
+function firstQuestionHTML() {
+  const c = catOf(room.cat);
+  const q = c.questions[room.qIdx];
   return `
-    <h2>איזו קטגוריה לשאלה?</h2>
-    <button onclick="chooseCat('${passed.key}')">${esc(passed.title)} (הועברה אליך)</button>
-    <button class="secondary" onclick="chooseCat('${own.key}')">${esc(own.title)} (שבחרת)</button>`;
+    <div class="muted">${esc(c.title)}</div>
+    <div class="muted">שאלה 1 מתוך 2 · הקטגוריה שנבחרה עבורך</div>
+    <p class="question">${esc(q)}</p>
+    <button onclick="finishFirst()">סיימתי</button>`;
 }
 
 function questionHTML() {
   const c = catOf(room.cat);
   const q = c.questions[room.qIdx];
+  const step = room.ownCat ? `<div class="muted">שאלה 2 מתוך 2 · הקטגוריה שבחרת</div>` : "";
   return `
     <div class="muted">${esc(c.title)}</div>
+    ${step}
     <p class="question">${esc(q)}</p>
     ${room.swapsLeft > 0 ? `<button class="secondary" onclick="swapQuestion()">החלף שאלה (פעם אחת)</button>` : ""}
     <button onclick="finishAnswer()">סיימתי</button>`;
@@ -391,12 +454,21 @@ function followupHTML() {
 document.getElementById("app").textContent = "מתחברים למשחק...";
 (async () => {
   try {
-    await auth.setPersistence(firebase.auth.Auth.Persistence.SESSION);
+    // LOCAL כדי שהזהות (והמושב בחדר) יישמרו גם אם השחקן יוצא מהדף בטעות או סוגר את הדפדפן.
+    await auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
     const existing = await new Promise((resolve, reject) => {
       const unsubscribe = auth.onAuthStateChanged(u => { unsubscribe(); resolve(u); }, reject);
     });
     ME = (existing || (await auth.signInAnonymously()).user).uid;
-    if (code && roomPattern.test(code)) connect(code); else render();
+    if (code && roomPattern.test(code)) {
+      const res = await restoreRoom(code);
+      if (res === "ok") return;
+      // לא הצלחנו לחזור אוטומטית - מציגים את המסך הראשי עם השם והקוד מלאים
+      if (res === "missing") { code = null; clearStore("room"); }
+      render();
+    } else {
+      render();
+    }
   } catch {
     document.getElementById("app").textContent = "לא הצלחנו להתחבר למשחק. בדקו את החיבור ורעננו את הדף.";
   }
